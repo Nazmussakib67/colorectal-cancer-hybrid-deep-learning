@@ -1,5 +1,5 @@
 """CRC histopathology: CNN, classical, and quantum baselines. Research only."""
-import argparse, json, random
+import argparse, json, random, platform, time
 from pathlib import Path
 import numpy as np
 import torch
@@ -114,9 +114,57 @@ def predict_vqc(net,x):
             arr.append(torch.sigmoid(net(torch.tensor(x[i:i+32],dtype=torch.float32))).numpy())
     return np.concatenate(arr)
 
-def evaluate(y,p):
+def bootstrap_ci(y,p,n_boot=1000,seed=42):
+    """95% percentile bootstrap intervals for accuracy and ROC-AUC on the evaluation set."""
+    rng=np.random.default_rng(seed); accs=[]; aucs=[]
+    pred=(p>=.5).astype(int)
+    for _ in range(n_boot):
+        i=rng.integers(0,len(y),len(y))
+        accs.append(accuracy_score(y[i],pred[i]))
+        if len(set(y[i]))==2: aucs.append(roc_auc_score(y[i],p[i]))
+    ci=lambda v:[float(np.percentile(v,2.5)),float(np.percentile(v,97.5))] if v else None
+    return dict(accuracy=ci(accs),roc_auc=ci(aucs),n_bootstrap=n_boot)
+
+def evaluate(y,p,seed=42):
     pred=(p>=.5).astype(int); tn,fp,fn,tp=confusion_matrix(y,pred,labels=[0,1]).ravel()
-    return dict(n=len(y),accuracy=float(accuracy_score(y,pred)),precision=float(precision_score(y,pred,zero_division=0)),recall=float(recall_score(y,pred,zero_division=0)),specificity=float(tn/(tn+fp)) if tn+fp else None,f1=float(f1_score(y,pred,zero_division=0)),roc_auc=float(roc_auc_score(y,p)) if len(set(y))==2 else None,confusion_matrix=[[int(tn),int(fp)],[int(fn),int(tp)]])
+    return dict(n=len(y),accuracy=float(accuracy_score(y,pred)),precision=float(precision_score(y,pred,zero_division=0)),recall=float(recall_score(y,pred,zero_division=0)),specificity=float(tn/(tn+fp)) if tn+fp else None,f1=float(f1_score(y,pred,zero_division=0)),roc_auc=float(roc_auc_score(y,p)) if len(set(y))==2 else None,confusion_matrix=[[int(tn),int(fp)],[int(fn),int(tp)]],ci95=bootstrap_ci(y,p,seed=seed))
+
+def gradcam(m,x,device):
+    """Grad-CAM heatmaps for the TUM logit from ResNet50's last convolutional block."""
+    store={}
+    def fwd(mod,inp,out):
+        store["act"]=out
+        out.register_hook(lambda g:store.__setitem__("grad",g))
+    h=m.layer4.register_forward_hook(fwd)
+    m.eval(); m.zero_grad()
+    out=m(x.to(device)); out[:,1].sum().backward(); h.remove()
+    w=store["grad"].mean(dim=(2,3),keepdim=True)
+    cam=torch.relu((w*store["act"]).sum(1,keepdim=True))
+    cam=nn.functional.interpolate(cam,size=x.shape[-2:],mode="bilinear",align_corners=False)[:,0]
+    cam=cam/(cam.flatten(1).amax(1)[:,None,None]+1e-8)
+    return cam.detach().cpu().numpy(),out.softmax(1)[:,1].detach().cpu().numpy()
+
+def gradcam_figure(m,ds,indices,device,out,k=6):
+    """Saves Grad-CAM overlays for up to k external-validation tumour patches."""
+    tum=ds.class_to_idx["TUM"]
+    picks=[i for i in indices if ds.samples[i][1]==tum][:k]
+    if not picks: return
+    x=torch.stack([ds[i][0] for i in picks])
+    cams,probs=gradcam(m,x,device)
+    mean=np.array([.485,.456,.406]);std=np.array([.229,.224,.225])
+    fig,axes=plt.subplots(2,len(picks),figsize=(2.4*len(picks),5),squeeze=False)
+    for j,(img,cam,pr) in enumerate(zip(x,cams,probs)):
+        rgb=np.clip(img.permute(1,2,0).numpy()*std+mean,0,1)
+        axes[0,j].imshow(rgb);axes[0,j].set_title(f"P(TUM)={pr:.2f}",fontsize=9)
+        axes[1,j].imshow(rgb);axes[1,j].imshow(cam,cmap="jet",alpha=.4)
+        for a in axes[:,j]: a.axis("off")
+    fig.suptitle("Grad-CAM on external TUM patches (CRC-VAL-HE-7K)")
+    fig.tight_layout();fig.savefig(out/"gradcam.png",dpi=150);plt.close(fig)
+
+def run_info(device,timings):
+    info=dict(python=platform.python_version(),torch=torch.__version__,pennylane=qml.__version__,device=str(device),timings_seconds=timings)
+    if torch.cuda.is_available(): info["gpu"]=torch.cuda.get_device_name(0)
+    return info
 
 def plots(y,probs,out):
     fig,ax=plt.subplots()
@@ -154,11 +202,15 @@ def main():
         ex,_=train_test_split(ex,train_size=args.max_external,random_state=args.seed,stratify=cy)
     device=torch.device("cuda" if torch.cuda.is_available() else "cpu")
     print("Device:",device)
+    timings={}; t0=time.time()
     m=model_init().to(device)
     train(m,dl(a,tr,args.batch_size,True),dl(b,va,args.batch_size),device,args.epochs,args.lr,out)
+    timings["cnn_training"]=round(time.time()-t0,1); t0=time.time()
     train_x,train_y,_=features(m,dl(b,tr,args.batch_size),device)
     ext_x,ext_y,cnn_p=features(m,dl(c,ex,args.batch_size),device)
-    rng=np.random.default_rng(args.seed)
+    timings["feature_extraction"]=round(time.time()-t0,1)
+    gradcam_figure(m,c,ex,device,out)
+    # Stratified subset for the (slow) quantum simulation; the same subset trains logistic regression.
     chosen,_=train_test_split(np.arange(len(train_y)),train_size=min(args.quantum_train_limit,len(train_y)-1),random_state=args.seed,stratify=train_y)
     scaler=StandardScaler().fit(train_x[chosen])
     pca=PCA(n_components=4,random_state=args.seed).fit(scaler.transform(train_x[chosen]))
@@ -167,10 +219,14 @@ def main():
     joblib.dump(scaler,out/"scaler.joblib");joblib.dump(pca,out/"pca.joblib")
     classical=LogisticRegression(max_iter=2000,random_state=args.seed).fit(xt,train_y[chosen])
     joblib.dump(classical,out/"logreg.joblib")
+    t0=time.time()
     quantum=fit_vqc(xt,train_y[chosen],args.quantum_epochs,args.quantum_layers,out)
+    timings["vqc_training"]=round(time.time()-t0,1)
     probs={"CNN":cnn_p,"PCA_LogReg":classical.predict_proba(xe)[:,1],"PCA_VQC":predict_vqc(quantum,xe)}
-    report={k:evaluate(ext_y,v) for k,v in probs.items()}
+    report={k:evaluate(ext_y,v,args.seed) for k,v in probs.items()}
     (out/"metrics.json").write_text(json.dumps(report,indent=2))
+    np.savez(out/"predictions.npz",y_true=ext_y,**probs)
+    (out/"run_info.json").write_text(json.dumps(run_info(device,timings),indent=2))
     plots(ext_y,probs,out);print(json.dumps(report,indent=2))
 
 if __name__=="__main__":main()

@@ -14,16 +14,22 @@ Handcrafted color/intensity features from EDA provide descriptive analysis, not 
 ## Stage 4 — Modeling
 Compare CNN probabilities, CNN+PCA+logistic regression, and CNN+PCA+simulated VQC on the external validation set. Use the same evaluation cohort for all models. The quantum simulator is not quantum hardware and does not establish a quantum advantage.
 
-## Stage 5 — Planned improvements
+## Stage 5 — Implemented in the pipeline
+- Grad-CAM heatmaps on external tumour patches (`results/gradcam.png`)
+- 95% bootstrap confidence intervals for accuracy and ROC-AUC (`results/metrics.json`)
+- Run metadata: library versions, GPU and timings (`results/run_info.json`)
+- Colab notebook that downloads the data and runs everything (`notebooks/run_on_colab.ipynb`)
+
+## Stage 6 — Planned improvements
 - Full-dataset integrity scan, class distributions and near-duplicate screening
 - Stain normalization experiments fitted only on training data
 - Robust augmentation and ablation experiments
 - CNN+SVM and gradient-boosting baselines
 - Patient-level grouping if provenance permits
 - Hyperparameter search on an internal validation split
-- Grad-CAM and error-case galleries
-- Confidence calibration, bootstrap confidence intervals and subgroup analysis
-- Kaggle notebook with version-pinned environment and saved artifacts
+- Error-case galleries
+- Confidence calibration and subgroup analysis
+- Version-pinned environment and saved artifacts
 
 ## Reporting ethics
 This repository is an **untrained research prototype** until execution logs, checkpoints and metrics are generated. No claims of clinical utility or model superiority should be made.
