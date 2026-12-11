@@ -12,7 +12,7 @@ Research prototype for **tumor vs. non-tumor classification** using NCT-CRC-HE-1
 4. Evaluate CNN, PCA+logistic regression and PCA+VQC on the independent CRC-VAL-HE-7K set: accuracy, precision, recall, specificity, F1, ROC-AUC with **95% bootstrap confidence intervals**, ROC curves, confusion matrices and **Grad-CAM** heatmaps.
 
 ## Datasets
-Obtain NCT-CRC-HE-100K and CRC-VAL-HE-7K from the original dataset provider (Zenodo record 1214456). Do **not** commit dataset images or model checkpoints.
+NCT-CRC-HE-100K and CRC-VAL-HE-7K come from Zenodo record 1214456. The quickest way to get them is `python download_data.py --data data`, which downloads the Hugging Face mirror (`1aurent/NCT-CRC-HE`) and writes the images unchanged into the layout below. Downloading the zip files from Zenodo directly also works but is often much slower. Do **not** commit dataset images or model checkpoints.
 
 Expected structure:
 ```
@@ -65,6 +65,7 @@ _Pending a full run._
 
 ## Files
 - `pipeline.py`: training and evaluation
+- `download_data.py`: downloads both datasets into `data/`
 - `analysis/eda.py`: dataset decoding, integrity checks and exploratory analysis
 - `notebooks/run_on_colab.ipynb`: end-to-end run on Google Colab
 - `docs/RESEARCH_WORKFLOW.md`: research workflow and planned improvements
